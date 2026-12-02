@@ -1,9 +1,20 @@
 <?php
-// add.php — Add a new costume (branch_id is REQUIRED)
+// add.php — Add a new costume. The branch is chosen from the branches table.
 require 'db.php';
 
-$ok = false;
+$csrf   = csrf_token();   // starts the session; must run before any output
+$ok     = false;
 $errors = [];
+
+// Branches for the dropdown
+$branches = [];
+try {
+  $branches = db()->query("SELECT id, name FROM branches ORDER BY name")->fetchAll();
+} catch (Throwable $e) {
+  error_log('Kiwi Kloset add.php (branches): ' . $e->getMessage());
+  $errors[] = "Could not load the branch list. Check the database setup.";
+}
+$branchIds = array_map('intval', array_column($branches, 'id'));
 
 // Sticky form values (so the form repopulates after errors)
 $vals = [
@@ -15,37 +26,30 @@ $vals = [
 ];
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-  // ---- Collect & sanitize inputs
-  $vals['name']      = trim($_POST['name']      ?? '');
-  $vals['category']  = trim($_POST['category']  ?? '');
-  $vals['size']      = trim($_POST['size']      ?? '');
-  $vals['rate']      = trim($_POST['rate']      ?? '');
-  $vals['branch_id'] = trim($_POST['branch_id'] ?? '');
+  foreach ($vals as $key => $_) {
+    $raw = $_POST[$key] ?? '';
+    $vals[$key] = is_string($raw) ? trim($raw) : '';
+  }
 
-  // ---- Basic validation
-  if ($vals['name'] === '')      { $errors[] = "Name is required."; }
-  if ($vals['category'] === '')  { $errors[] = "Category is required."; }
-  if ($vals['size'] === '')      { $errors[] = "Size is required."; }
+  // ---- Validation
+  if (!csrf_valid($_POST['csrf'] ?? '')) {
+    $errors[] = "Your session expired. Please try again.";
+  }
 
-  if ($vals['rate'] === '' || !is_numeric($vals['rate']) || (float)$vals['rate'] <= 0) {
+  if ($vals['name'] === '')     { $errors[] = "Name is required."; }
+  if ($vals['category'] === '') { $errors[] = "Category is required."; }
+  if ($vals['size'] === '')     { $errors[] = "Size is required."; }
+
+  foreach (['name' => 'Name', 'category' => 'Category', 'size' => 'Size'] as $key => $label) {
+    if (strlen($vals[$key]) > 255) { $errors[] = "$label must be 255 characters or fewer."; }
+  }
+
+  if ($vals['rate'] === '' || !is_numeric($vals['rate']) || (float)$vals['rate'] <= 0 || (float)$vals['rate'] > 99999999.99) {
     $errors[] = "Daily rate must be a positive number.";
   }
 
-  if ($vals['branch_id'] === '' || !ctype_digit($vals['branch_id']) || (int)$vals['branch_id'] < 1) {
-    $errors[] = "Branch ID must be a positive whole number.";
-  }
-
-  // ---- If basic checks passed, verify the branch actually exists
-  if (!$errors) {
-    try {
-      $q = db()->prepare("SELECT 1 FROM branches WHERE id = ? LIMIT 1");
-      $q->execute([(int)$vals['branch_id']]);
-      if (!$q->fetch()) {
-        $errors[] = "Branch ID ".h($vals['branch_id'])." does not exist.";
-      }
-    } catch (Throwable $e) {
-      $errors[] = "Database error while checking branch: ".$e->getMessage();
-    }
+  if ($vals['branch_id'] === '' || !ctype_digit($vals['branch_id']) || !in_array((int)$vals['branch_id'], $branchIds, true)) {
+    $errors[] = "Please choose a branch from the list.";
   }
 
   // ---- Insert if everything is valid
@@ -59,22 +63,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $vals['name'],
         $vals['category'],
         $vals['size'],
-        (float)$vals['rate'],
+        round((float)$vals['rate'], 2),
         (int)$vals['branch_id']
       ]);
       $ok = true;
+      $_SESSION['csrf'] = bin2hex(random_bytes(32)); // one-time token: a refresh cannot resubmit
+      $csrf = $_SESSION['csrf'];
     } catch (Throwable $e) {
-      $errors[] = "Database error: ".$e->getMessage();
+      error_log('Kiwi Kloset add.php (insert): ' . $e->getMessage());
+      $errors[] = "The costume could not be saved. Check the database setup.";
     }
   }
+}
+
+$branchName = '';
+foreach ($branches as $b) {
+  if ((string)$b['id'] === $vals['branch_id']) { $branchName = $b['name']; }
 }
 ?>
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Kiwi Kloset — Add Costume</title>
-  <link rel="stylesheet" href="assets/css/style.css">
+  <link rel="stylesheet" href="style.css">
 </head>
 <body class="bg-grid">
 <?php nav('Add'); ?>
@@ -95,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         <strong>Category:</strong> <?=h($vals['category'])?> &nbsp;|&nbsp;
         <strong>Size:</strong> <?=h($vals['size'])?> &nbsp;|&nbsp;
         <strong>Rate:</strong> $<?=h(number_format((float)$vals['rate'], 2))?> &nbsp;|&nbsp;
-        <strong>Branch ID:</strong> <?=h($vals['branch_id'])?>
+        <strong>Branch:</strong> <?=h($branchName)?>
       </p>
       <div class="actions">
         <a class="btn" href="add.php">Add Another</a>
@@ -111,25 +124,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             <?php endforeach; ?>
           </ul>
         </div>
+        <div class="spacer"></div>
       <?php endif; ?>
 
-      <!-- Add Costume Form -->
       <form method="post" class="form-grid" novalidate>
+        <input type="hidden" name="csrf" value="<?=h($csrf)?>">
+
         <div>
           <label for="name">Name</label>
-          <input id="name" name="name" required placeholder="e.g. Pirate Captain"
+          <input id="name" name="name" required maxlength="255" placeholder="e.g. Pirate Captain"
                  value="<?=h($vals['name'])?>">
         </div>
 
         <div>
           <label for="category">Category</label>
-          <input id="category" name="category" required placeholder="e.g. Historical"
+          <input id="category" name="category" required maxlength="255" placeholder="e.g. Historical"
                  value="<?=h($vals['category'])?>">
         </div>
 
         <div>
           <label for="size">Size</label>
-          <input id="size" name="size" required placeholder="e.g. M / 10-12"
+          <input id="size" name="size" required maxlength="255" placeholder="e.g. Mens Medium"
                  value="<?=h($vals['size'])?>">
         </div>
 
@@ -140,10 +155,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         </div>
 
         <div>
-          <label for="branch_id">Branch ID</label>
-          <input id="branch_id" name="branch_id" type="number" min="1" step="1" required
-                 placeholder="e.g. 1" value="<?=h($vals['branch_id'])?>">
-          <p class="small">Must be the ID of an existing branch.</p>
+          <label for="branch_id">Branch</label>
+          <select id="branch_id" name="branch_id" required>
+            <option value="">Select a branch…</option>
+            <?php foreach ($branches as $b): ?>
+              <option value="<?=h($b['id'])?>"<?= (string)$b['id'] === $vals['branch_id'] ? ' selected' : '' ?>><?=h($b['name'])?></option>
+            <?php endforeach; ?>
+          </select>
         </div>
 
         <div class="actions">
@@ -156,4 +174,3 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 </main>
 </body>
 </html>
-
