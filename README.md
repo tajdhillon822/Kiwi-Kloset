@@ -1,4 +1,5 @@
 # Kiwi Kloset – Costume Rental Staff App
+![Kiwi Kloset demo](kiwi-kloset-simulated-run.gif)
 
 A PHP and MySQL web app for a fictional costume rental business with five New Zealand branches. Staff can browse and search the costume catalogue, look up the rental history of any costume, add new costumes, and view rental statistics.
 
